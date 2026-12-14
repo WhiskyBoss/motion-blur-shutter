@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>動態模糊快門 Motion Blur Shutter</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:#10131c;color:#e9eef7}
+header{padding:20px 16px 8px;max-width:1080px;margin:auto}h1{margin:0;font-size:clamp(24px,5vw,40px)}h1 span{color:#6fd3ff;font-size:.55em;display:block;letter-spacing:.08em}
+.sub{color:#aab8cc;line-height:1.6}main{max-width:1080px;margin:auto;padding:12px 16px 28px;display:grid;gap:14px}
+@media(min-width:860px){main{grid-template-columns:1.55fr 1fr}}
+.card{background:#1a2030;border:1px solid #2d3a52;border-radius:16px;padding:16px}
+canvas{width:100%;height:auto;display:block;background:#090d16;border-radius:12px}
+label{display:flex;justify-content:space-between;font-size:14px;margin:12px 0 4px}label output{color:#6fd3ff;font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:#6fd3ff}select,button{font:inherit;border-radius:10px;border:1px solid #3a4d6e;background:#24314a;color:#fff;padding:9px 12px}
+button{cursor:pointer;background:#126a96;font-weight:700}.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.metrics{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
+.metric{background:#111827;border-radius:10px;padding:10px}.metric b{display:block;font-size:19px;color:#8ef0b3}.metric span{font-size:12px;color:#9db0c6}
+.bar{height:14px;background:#26334c;border-radius:7px;overflow:hidden;margin:6px 0 2px}.bar i{display:block;height:100%;background:linear-gradient(90deg,#37c978,#ffd166,#ff6b6b)}
+.formula{background:#111827;padding:12px;border-radius:10px;line-height:1.75}code{color:#ffd28a}
+footer{max-width:1080px;margin:auto;padding:0 16px 28px;color:#8fa2b5;font-size:13px;line-height:1.7}
+</style></head><body>
+<header><h1>動態模糊快門 <span>MOTION BLUR SHUTTER · TEMPORAL INTEGRATION</span></h1>
+<p class="sub">快門角度決定每一格畫面「曝光多久」：角度大，動態模糊長、動作滑順但拖影重；角度小，畫面銳利卻容易出現跳格感（strobing）。本頁以時間積分（多個子取樣疊加）模擬快速移動的合成主體。</p></header>
+<main>
+<section class="card">
+<canvas id="cv" width="720" height="450" aria-label="動態模糊模擬畫布"></canvas>
+<div class="row">
+<select id="subject" aria-label="主體"><option value="ball">高速球 Ball</option><option value="wheel">旋轉輪輻 Wheel</option><option value="pendulum">擺錘 Pendulum</option></select>
+<button id="playBtn" type="button">暫停</button>
+<button id="stepBtn" type="button">逐格前進</button>
+</div>
+<div class="metrics">
+<div class="metric"><b id="mExp">—</b><span>曝光時間（快門速度）</span></div>
+<div class="metric"><b id="mBlur">—</b><span>模糊長度（px，於畫布尺度）</span></div>
+<div class="metric"><b id="mGap">—</b><span>格間位移 / 未曝光間隙（px）</span></div>
+<div class="metric"><b id="mStrobe">—</b><span>跳格指數 Strobe index（0 滑順 → 1 嚴重）</span></div>
+</div>
+<div class="bar" aria-hidden="true"><i id="strobeBar" style="width:50%"></i></div>
+<p id="verdict" class="sub" role="status"></p>
+</section>
+<section class="card">
+<h2>拍攝參數</h2>
+<label><span>幀率 Frame rate</span><output id="oFps"></output></label>
+<input id="fps" type="range" min="12" max="120" step="1" value="24" aria-label="幀率">
+<label><span>快門角度 Shutter angle</span><output id="oAngle"></output></label>
+<input id="angle" type="range" min="5" max="360" step="1" value="180" aria-label="快門角度">
+<label><span>主體速度 Speed</span><output id="oSpeed"></output></label>
+<input id="speed" type="range" min="50" max="2400" step="10" value="900" aria-label="主體速度">
+<label><span>時間子取樣 Sub-samples</span><output id="oSub"></output></label>
+<input id="subs" type="range" min="1" max="48" step="1" value="24" aria-label="子取樣數">
+<div class="row">
+<button type="button" data-preset="24,180">電影 24fps · 180°</button>
+<button type="button" data-preset="24,45">《搶救雷恩》式 45°</button>
+<button type="button" data-preset="60,180">60fps · 180°</button>
+<button type="button" data-preset="120,360">120fps · 360°</button>
+</div>
+<div class="formula" style="margin-top:14px">
+<b>核心關係</b><br>
+<code>曝光時間 = (角度/360°) ÷ fps</code><br>
+<code>模糊長度 = 速度 × 曝光時間</code><br>
+<code>格間位移 = 速度 ÷ fps</code><br>
+<code>未曝光間隙 = 位移 − 模糊</code><br>
+<span class="sub">180° 法則：曝光恰為格間隔一半（24fps → 1/48 秒），模糊與間隙相等，兼顧滑順與清晰。週期運動（如輪輻）還會受時間混疊影響：表觀頻率 = |f − round(f/fps)·fps|，甚至看似倒轉。</span>
+</div>
+</section>
+</main>
+<footer>免責聲明：非營利教育用途，教學示意，合成示範場景。本頁主體皆為程式合成，模糊以離散子取樣近似連續時間積分，不代表任何真實相機的快門或感光元件特性。</footer>
+<script>
+(function(){
+"use strict";
+function exposureFraction(angleDeg){return angleDeg/360;}
+function exposureTime(angleDeg,fps){return exposureFraction(angleDeg)/fps;}
+function blurLength(speed,angleDeg,fps){return speed*exposureTime(angleDeg,fps);}
+function frameDisplacement(speed,fps){return speed/fps;}
+function exposureGap(speed,angleDeg,fps){
+  return frameDisplacement(speed,fps)-blurLength(speed,angleDeg,fps);}
+// 0 = blur covers full displacement (smooth), ->1 = frozen frames far apart.
+// Scaled by how large the gap is relative to subject size.
+function strobeIndex(speed,angleDeg,fps,subjectSize){
+  subjectSize=subjectSize||60;
+  var gap=Math.max(0,exposureGap(speed,angleDeg,fps));
+  var ratio=gap/Math.max(1,frameDisplacement(speed,fps)); // = 1-angle/360
+  var scale=gap/(gap+subjectSize); // tiny gaps are invisible
+  return Math.min(1,ratio*0.5+scale*0.5*(ratio>0?1:0)+ (ratio>0?0:0));
+}
+function aliasFrequency(freq,fps){return Math.abs(freq-Math.round(freq/fps)*fps);}
+function apparentDirection(freq,fps){ // signed aliased frequency
+  return freq-Math.round(freq/fps)*fps;}
+function shutterSpeedLabel(angleDeg,fps){
+  var t=exposureTime(angleDeg,fps);
+  return t>=1?t.toFixed(2)+"s":"1/"+Math.round(1/t)+"s";
+}
+// positions of sub-samples integrated during one exposure, centred on t=0 frame time
+function subSampleOffsets(angleDeg,fps,subs){
+  var out=[],exp=exposureTime(angleDeg,fps),i;
+  for(i=0;i<subs;i++)out.push(subs===1?0:-exp/2+exp*(i/(subs-1)));
+  return out;
+}
+var state={fps:24,angle:180,speed:900,subs:24,subject:"ball",playing:true,frame:0,time:0};
+var cv=document.getElementById("cv"),ctx=cv&&cv.getContext?cv.getContext("2d"):null;
+function subjectPos(t,W,H){
+  if(state.subject==="wheel")return{x:W/2,y:H/2};
+  if(state.subject==="pendulum"){
+    var a=Math.sin(t*2.2)*0.9;return{x:W/2+Math.sin(a)*240,y:70+Math.cos(a)*260,ang:a};}
+  var span=W+240,x=((t*state.speed)%span+span)%span-120;
+  return{x:x,y:H/2+Math.sin(t*3)*40};
+}
+function drawSubject(p,alpha,W,H,t){
+  ctx.globalAlpha=alpha;
+  if(state.subject==="wheel"){
+    var rot=t*state.speed/140,i,a;
+    ctx.strokeStyle="#6fd3ff";ctx.lineWidth=7;
+    ctx.beginPath();ctx.arc(p.x,p.y,120,0,6.2832);ctx.stroke();
+    ctx.lineWidth=10;ctx.strokeStyle="#ffd166";
+    for(i=0;i<6;i++){a=rot+i*Math.PI/3;ctx.beginPath();ctx.moveTo(p.x,p.y);
+      ctx.lineTo(p.x+Math.cos(a)*118,p.y+Math.sin(a)*118);ctx.stroke();}
+    ctx.fillStyle="#fff";ctx.beginPath();ctx.arc(p.x,p.y,14,0,6.2832);ctx.fill();
+  }else if(state.subject==="pendulum"){
+    ctx.strokeStyle="#9db0c6";ctx.lineWidth=3;ctx.beginPath();
+    ctx.moveTo(W/2,70);ctx.lineTo(p.x,p.y);ctx.stroke();
+    ctx.fillStyle="#ff8fa3";ctx.beginPath();ctx.arc(p.x,p.y,34,0,6.2832);ctx.fill();
+    ctx.fillStyle="#fff";ctx.beginPath();ctx.arc(p.x-10,p.y-10,9,0,6.2832);ctx.fill();
+  }else{
+    var g=ctx.createRadialGradient(p.x-10,p.y-12,4,p.x,p.y,36);
+    g.addColorStop(0,"#ffffff");g.addColorStop(0.4,"#6fd3ff");g.addColorStop(1,"#1455a0");
+    ctx.fillStyle=g;ctx.beginPath();ctx.arc(p.x,p.y,34,0,6.2832);ctx.fill();
+  }
+  ctx.globalAlpha=1;
+}
+function draw(){
+  if(!ctx)return;var W=cv.width,H=cv.height,i;
+  ctx.clearRect(0,0,W,H);
+  var bg=ctx.createLinearGradient(0,0,0,H);bg.addColorStop(0,"#131c2e");bg.addColorStop(1,"#070b14");
+  ctx.fillStyle=bg;ctx.fillRect(0,0,W,H);
+  ctx.strokeStyle="rgba(120,160,210,0.18)";ctx.lineWidth=1;
+  for(i=0;i<W;i+=60){ctx.beginPath();ctx.moveTo(i,0);ctx.lineTo(i,H);ctx.stroke();}
+  for(i=0;i<H;i+=60){ctx.beginPath();ctx.moveTo(0,i);ctx.lineTo(W,i);ctx.stroke();}
+  // faint previous/next frame positions (the strobe gap made visible)
+  var dt=1/state.fps;
+  [-dt,dt].forEach(function(off){
+    var p=subjectPos(state.time+off,W,H);
+    ctx.strokeStyle="rgba(255,209,102,0.55)";ctx.setLineDash([5,5]);ctx.lineWidth=2;
+    ctx.beginPath();ctx.arc(p.x,p.y,state.subject==="wheel"?120:34,0,6.2832);ctx.stroke();
+    ctx.setLineDash([]);
+  });
+  // temporal integration: average sub-samples across the exposure window
+  var offs=subSampleOffsets(state.angle,state.fps,state.subs);
+  offs.forEach(function(off){
+    drawSubject(subjectPos(state.time+off,W,H),1/Math.max(3,state.subs*0.55),W,H,state.time+off);
+  });
+  drawSubject(subjectPos(state.time,W,H),0.9,W,H,state.time);
+  ctx.fillStyle="#dbe8f5";ctx.font="15px system-ui";
+  ctx.fillText(state.fps+" fps · "+state.angle+"° · "+shutterSpeedLabel(state.angle,state.fps)+
+    " · 第 "+state.frame+" 格（黃虛線＝前後格位置）",16,26);
+}
+function sync(){
+  document.getElementById("oFps").textContent=state.fps+" fps";
+  document.getElementById("oAngle").textContent=state.angle+"°";
+  document.getElementById("oSpeed").textContent=state.speed+" px/s";
+  document.getElementById("oSub").textContent=state.subs;
+  document.getElementById("mExp").textContent=shutterSpeedLabel(state.angle,state.fps)+
+    " ("+(exposureTime(state.angle,state.fps)*1000).toFixed(2)+" ms)";
+  document.getElementById("mBlur").textContent=blurLength(state.speed,state.angle,state.fps).toFixed(1);
+  document.getElementById("mGap").textContent=frameDisplacement(state.speed,state.fps).toFixed(1)+
+    " / "+exposureGap(state.speed,state.angle,state.fps).toFixed(1);
+  var s=strobeIndex(state.speed,state.angle,state.fps,68);
+  document.getElementById("mStrobe").textContent=s.toFixed(2);
+  document.getElementById("strobeBar").style.width=(s*100).toFixed(0)+"%";
+  document.getElementById("verdict").textContent=
+    state.angle>=300?"360° 接近全程曝光：最滑順、拖影最長，快速動作會糊成一片。":
+    state.angle>=150&&state.angle<=210?"接近 180° 法則：模糊與間隙大致相等，電影感的滑順與清晰平衡。":
+    state.angle<90?"小角度：每格銳利但間隙大，快速移動時跳格感（strobing）明顯，適合緊張、紀實氛圍。":
+    "角度偏大：模糊覆蓋大部分位移，動作滑順但細節被拖影吃掉。";
+  draw();
+}
+function bind(id,key){var el=document.getElementById(id);
+  el.addEventListener("input",function(){state[key]=parseFloat(el.value);sync();});}
+bind("fps","fps");bind("angle","angle");bind("speed","speed");bind("subs","subs");
+document.getElementById("subject").addEventListener("change",function(e){state.subject=e.target.value;draw();});
+var playBtn=document.getElementById("playBtn");
+playBtn.addEventListener("click",function(){state.playing=!state.playing;
+  playBtn.textContent=state.playing?"暫停":"播放";});
+document.getElementById("stepBtn").addEventListener("click",function(){
+  state.playing=false;playBtn.textContent="播放";
+  state.frame++;state.time=state.frame/state.fps;draw();});
+Array.prototype.forEach.call(document.querySelectorAll("[data-preset]"),function(b){
+  b.addEventListener("click",function(){var p=b.getAttribute("data-preset").split(",");
+    state.fps=+p[0];state.angle=+p[1];
+    document.getElementById("fps").value=state.fps;
+    document.getElementById("angle").value=state.angle;sync();});});
+var last=0,acc=0;
+function loop(ts){
+  if(!ctx)return;
+  if(state.playing){
+    if(last)acc+=(ts-last)/1000; last=ts;
+    var step=1/state.fps;
+    while(acc>=step){acc-=step;state.frame++;state.time=state.frame/state.fps;}
+    draw();
+  }else last=ts;
+  if(typeof requestAnimationFrame==="function")requestAnimationFrame(loop);
+}
+window.__app={exposureFraction:exposureFraction,exposureTime:exposureTime,blurLength:blurLength,
+  frameDisplacement:frameDisplacement,exposureGap:exposureGap,strobeIndex:strobeIndex,
+  aliasFrequency:aliasFrequency,apparentDirection:apparentDirection,
+  shutterSpeedLabel:shutterSpeedLabel,subSampleOffsets:subSampleOffsets,state:state};
+sync();
+if(ctx&&typeof requestAnimationFrame==="function")requestAnimationFrame(loop);
+})();
+</script></body></html>
